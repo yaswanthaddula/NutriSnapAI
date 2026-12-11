@@ -1,4 +1,4 @@
-import { CHAT_GEMINI_API_KEY, SCANNER_GEMINI_API_KEY, SCANNER_GEMINI_API_KEY_ALT } from '../config/apiConfig';
+import { CHAT_GEMINI_API_KEY, SCANNER_GEMINI_API_KEY, SCANNER_GEMINI_API_KEY_ALT, API_BASE_URL } from '../config/apiConfig';
 
 const CHAT_PROMPT = `You are the NutriSnap AI Fitness Assistant. 
 Your goal is to provide expert advice on:
@@ -38,10 +38,6 @@ export const chatWithAi = async (userMessage, history = []) => {
 
   // Get unique keys
   const uniqueKeys = [...new Set(keysToTry)];
-
-  if (uniqueKeys.length === 0) {
-    throw new Error('Gemini API key not configured correctly in apiConfig.js');
-  }
 
   // Format history for Gemini, ensuring alternating roles (user/model)
   const contents = [
@@ -86,8 +82,35 @@ export const chatWithAi = async (userMessage, history = []) => {
     },
   };
 
-  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+  const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
   let lastError = null;
+
+  // 1. Primary: call backend proxy so Gemini keys stay secret on Render
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    const proxyRes = await fetch(`${API_BASE_URL}/ai/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (proxyRes.ok) {
+      const proxyData = await proxyRes.json();
+      if (proxyData?.reply) {
+        return proxyData.reply;
+      }
+    } else {
+      const errData = await proxyRes.json().catch(() => ({}));
+      lastError = errData?.detail || `Status ${proxyRes.status}`;
+      console.warn(`Chat proxy failed (${proxyRes.status}):`, lastError);
+    }
+  } catch (proxyErr) {
+    console.warn(`Chat proxy error: ${proxyErr.message}`);
+    lastError = proxyErr.message;
+  }
 
   for (const apiKey of uniqueKeys) {
     for (const modelName of modelsToTry) {

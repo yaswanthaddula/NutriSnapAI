@@ -139,10 +139,47 @@ export const analyzeImage = async (imageUri) => {
       throw new Error('Could not read image. Please try a different photo.');
     }
 
-    const keysToTry = [SCANNER_GEMINI_API_KEY, SCANNER_GEMINI_API_KEY_ALT];
-    const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-
     let lastError = null;
+
+    // 1. Primary: call backend proxy so Gemini keys stay secret on Render
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      const proxyRes = await fetch(`${API_BASE_URL}/ai/analyze-food`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_base64: base64Image }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (proxyRes.ok) {
+        const proxyData = await proxyRes.json();
+        if (proxyData?.food_name) {
+          console.log("[LOG: Backend Gemini Proxy Success]");
+          startCooldown();
+          isScanning = false;
+          return {
+            food_name: proxyData.food_name || 'Unknown Food',
+            quantity: proxyData.quantity || null,
+            unit: proxyData.unit || null,
+            confidence: proxyData.confidence || 0,
+            estimated_nutrition: proxyData.estimated_nutrition || null
+          };
+        }
+      } else {
+        const errData = await proxyRes.json().catch(() => ({}));
+        lastError = errData?.detail || `Status ${proxyRes.status}`;
+        console.warn(`Scanner proxy failed (${proxyRes.status}):`, lastError);
+      }
+    } catch (proxyErr) {
+      console.warn('Scanner proxy request error:', proxyErr.message);
+      lastError = proxyErr.message;
+    }
+
+    // 2. Fallback: direct client-side Gemini keys (for local testing if configured)
+    const keysToTry = [SCANNER_GEMINI_API_KEY, SCANNER_GEMINI_API_KEY_ALT];
+    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 
     for (const apiKey of keysToTry) {
       if (!apiKey) continue;
